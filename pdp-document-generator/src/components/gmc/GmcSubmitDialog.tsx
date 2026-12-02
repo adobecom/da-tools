@@ -71,6 +71,7 @@ export default function GmcSubmitDialog({ selectedDocs, onClose, onResults, onDo
   const [updates, setUpdates] = useState<Map<string, GmcEnvState>>(new Map());
   const [showProdConfirm, setShowProdConfirm] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [pendingWrites, setPendingWrites] = useState(0);
   // Row selection (submittable rows only) — drives the bulk country editor.
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
   // When set, the country editor is open for these paths (one row, or every selected row for bulk).
@@ -215,21 +216,31 @@ export default function GmcSubmitDialog({ selectedDocs, onClose, onResults, onDo
   }
 
   async function handleRefetch(doc: ManagedDoc) {
-    const updated = await refetchZazzleInfo(doc);
-    if (!updated) throw new Error('Refetch found no Zazzle data for this product');
-    onDocUpdated(updated);
-    const preview = await assembleGmcPreview(updated);
-    setPreviews((prev) => new Map(prev).set(preview.path, preview));
+    setPendingWrites((count) => count + 1);
+    try {
+      const updated = await refetchZazzleInfo(doc);
+      if (!updated) throw new Error('Refetch found no Zazzle data for this product');
+      onDocUpdated(updated);
+      const preview = await assembleGmcPreview(updated);
+      setPreviews((prev) => new Map(prev).set(preview.path, preview));
+    } finally {
+      setPendingWrites((count) => count - 1);
+    }
   }
 
   async function handleErrorEdit(doc: ManagedDoc, key: 'title' | 'description', value: string) {
-    const updated = await writeFieldValue(doc, key, value);
-    onDocUpdated(updated);
-    setPreviews((prev) => {
-      const existing = prev.get(updated.path);
-      if (!existing) return prev;
-      return new Map(prev).set(updated.path, { ...existing, doc: updated });
-    });
+    setPendingWrites((count) => count + 1);
+    try {
+      const updated = await writeFieldValue(doc, key, value);
+      onDocUpdated(updated);
+      setPreviews((prev) => {
+        const existing = prev.get(updated.path);
+        if (!existing) return prev;
+        return new Map(prev).set(updated.path, { ...existing, doc: updated });
+      });
+    } finally {
+      setPendingWrites((count) => count - 1);
+    }
   }
 
   async function doSubmit(entries: GmcSubmitEntry[]) {
@@ -277,7 +288,8 @@ export default function GmcSubmitDialog({ selectedDocs, onClose, onResults, onDo
     }
   }
 
-  const dismissable = phase !== 'submitting';
+  const dismissable = phase !== 'submitting' && !retrying && pendingWrites === 0;
+  const handleClose = () => { if (dismissable) onClose(); };
 
   let body: ReactNode;
   if (phase === 'summary') {
@@ -291,7 +303,7 @@ export default function GmcSubmitDialog({ selectedDocs, onClose, onResults, onDo
         onEditField={handleErrorEdit}
         onRetry={() => void handleRetry()}
         retrying={retrying}
-        onClose={onClose}
+        onClose={handleClose}
       />
     );
   } else if (phase === 'submitting') {
@@ -413,7 +425,7 @@ export default function GmcSubmitDialog({ selectedDocs, onClose, onResults, onDo
     ) : undefined;
 
   return (
-    <Modal title="Submit to GMC" size="xl" dismissable={dismissable} onClose={onClose} footer={footer}>
+    <Modal title="Submit to GMC" size="xl" dismissable={dismissable} onClose={handleClose} footer={footer}>
       {body}
       {showProdConfirm && (
         <ConfirmModal
