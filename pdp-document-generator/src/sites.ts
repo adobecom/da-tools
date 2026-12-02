@@ -41,7 +41,15 @@ export const SITE_OPTIONS: SiteConfig[] = [SITES.express, SITES['express-print']
 export function isPathWithinSite(path: string, site: SiteConfig): boolean {
   const normalized = path.trim().replace(/\.(?:html|json)$/, '').replace(/\/$/, '');
   const segments = normalized.split('/');
-  if (segments.some((segment) => segment === '.' || segment === '..')) return false;
+  try {
+    if (segments.some((segment) => {
+      const decoded = decodeURIComponent(segment);
+      return decoded === '.' || decoded === '..' || /[/\\?#]/.test(decoded)
+        || [...decoded].some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
+    })) return false;
+  } catch {
+    return false;
+  }
   return normalized === site.daRoot || normalized.startsWith(`${site.daRoot}/`);
 }
 

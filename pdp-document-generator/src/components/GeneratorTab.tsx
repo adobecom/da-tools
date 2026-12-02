@@ -7,7 +7,10 @@ import type { CsvRow, ProductTypeConfig } from '../types';
 import type { SiteConfig } from '../sites';
 
 
-export default function GeneratorTab({ site }: { site: SiteConfig }) {
+export default function GeneratorTab({ site, onBusyChange }: {
+  site: SiteConfig;
+  onBusyChange: (busy: boolean) => void;
+}) {
   const [rows, setRows] = useState<CsvRow[]>([]);
   const [selectedRows, setSelectedRows] = useState<CsvRow[]>([]);
   const [csvReadiness, setCsvReadiness] = useState({ dataComplete: false, idsValid: false, noDuplicates: true });
@@ -83,6 +86,7 @@ export default function GeneratorTab({ site }: { site: SiteConfig }) {
         overrideConfig={overrideConfig}
         generateBlockReason={generateBlockReason}
         onResultsChange={setHasGeneratedResults}
+        onBusyChange={onBusyChange}
       />
     </>
   );

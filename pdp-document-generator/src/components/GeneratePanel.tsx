@@ -24,6 +24,7 @@ interface Props {
   overrideConfig?: ProductTypeConfig;
   generateBlockReason?: string;
   onResultsChange?: (hasResults: boolean) => void;
+  onBusyChange: (busy: boolean) => void;
 }
 
 // Stages at which the source document exists in DA (i.e. a document link is valid).
@@ -35,7 +36,7 @@ type BulkOp = 'idle' | 'generating' | 'previewing' | 'publishing' | 'unpublishin
 
 type UrlExportKind = 'document' | 'preview' | 'live' | 'prod';
 
-export default function GeneratePanel({ site, rows, productTypeConfigs, overrideConfig, generateBlockReason, onResultsChange }: Props) {
+export default function GeneratePanel({ site, rows, productTypeConfigs, overrideConfig, generateBlockReason, onResultsChange, onBusyChange }: Props) {
   const [results, setResults] = useState<RowResult[]>([]);
   const [bulkOp, setBulkOp] = useState<BulkOp>('idle');
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
@@ -215,6 +216,12 @@ export default function GeneratePanel({ site, rows, productTypeConfigs, override
   const effectiveBlockReason = generateBlockReason ?? allExistingBlockReason;
 
   const running = bulkOp !== 'idle';
+  const busy = running || results.some((r) =>
+    ['generating', 'previewing', 'publishing', 'unpublishing', 'deleting'].includes(r.stage),
+  );
+  useEffect(() => {
+    onBusyChange(busy);
+  }, [busy, onBusyChange]);
 
   const counts = {
     generated: results.filter((r) =>

@@ -46,7 +46,10 @@ function ScanProgressBar({ progress }: { progress: { phase: ScanPhase; done: num
   );
 }
 
-export default function DocumentManagerTab({ site }: { site: SiteConfig }) {
+export default function DocumentManagerTab({ site, onBusyChange }: {
+  site: SiteConfig;
+  onBusyChange: (busy: boolean) => void;
+}) {
   const [rootPathInput, setRootPathInput] = useState(site.defaultManagerRoot);
   // Starts null so the scan is manual — kicked off by the Scan button via handleScan — rather than
   // running automatically on mount. rootPathInput stays pre-filled with the selected site's root
@@ -65,6 +68,7 @@ export default function DocumentManagerTab({ site }: { site: SiteConfig }) {
   const [confirmOp, setConfirmOp] = useState<BulkConfirmOp | null>(null);
   const [fieldEditModalOpen, setFieldEditModalOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [fieldWrites, setFieldWrites] = useState(0);
   const [bulkProgress, setBulkProgress] = useState<{ op: BulkProgressOp; done: number; total: number } | null>(null);
   const [dismissedErrors, setDismissedErrors] = useState(false);
   const [hasScanned, setHasScanned] = useState(false);
@@ -96,6 +100,12 @@ export default function DocumentManagerTab({ site }: { site: SiteConfig }) {
   // bulk/GMC action), every trigger is disabled so two operations can never overlap.
   const anyBusy = scanning || busy;
   const rootPathValid = isPathWithinSite(rootPathInput, site);
+  const siteLocked = anyBusy || fieldWrites > 0 || fieldEditModalOpen || gmcDialogOpen || docs.some((doc) =>
+    ['previewing', 'publishing', 'unpublishing', 'deleting'].includes(doc.stage),
+  );
+  useEffect(() => {
+    onBusyChange(siteLocked);
+  }, [siteLocked, onBusyChange]);
 
   // Cancel any in-flight manual op (recheck / doc-info load) when the view unmounts (navigate away).
   useEffect(() => () => { opIdRef.current += 1; }, []);
@@ -314,11 +324,25 @@ export default function DocumentManagerTab({ site }: { site: SiteConfig }) {
   }
 
   async function handleEditField(doc: ManagedDoc, key: EditableFieldKey, value: string) {
-    const updated = await writeFieldValue(doc, key, value);
-    setDocs((prev) => prev.map((d) => (d.path === updated.path ? updated : d)));
+    setFieldWrites((count) => count + 1);
+    try {
+      const updated = await writeFieldValue(doc, key, value);
+      setDocs((prev) => prev.map((d) => (d.path === updated.path ? updated : d)));
+    } finally {
+      setFieldWrites((count) => count - 1);
+    }
   }
 
   async function handleBulkEditField(key: EditableFieldKey, value: string) {
+    setFieldWrites((count) => count + 1);
+    try {
+      return await applyBulkEditField(key, value);
+    } finally {
+      setFieldWrites((count) => count - 1);
+    }
+  }
+
+  async function applyBulkEditField(key: EditableFieldKey, value: string) {
     const editableKey = key === 'short_title' ? 'shortTitle' : key;
     const succeeded: string[] = [];
     const skipped: { path: string; reason: string }[] = [];

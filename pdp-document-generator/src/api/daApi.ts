@@ -31,7 +31,7 @@ export function daPathToProdUrl(daPath: string): string {
 let token: string | null = null;
 
 export function getToken(): string | null {
-  return token ?? import.meta.env.VITE_DA_TOKEN ?? null;
+  return token;
 }
 
 export function setToken(t: string | null): void {
