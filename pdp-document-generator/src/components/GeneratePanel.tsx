@@ -32,6 +32,8 @@ const DOC_EXISTS_STAGES: ReadonlySet<RowStage> = new Set<RowStage>([
   'generated', 'previewing', 'previewed', 'publishing', 'published', 'unpublishing', 'unpublished',
 ]);
 
+const NO_EXISTENCE: Record<string, ExistenceCheck> = {};
+
 type BulkOp = 'idle' | 'generating' | 'previewing' | 'publishing' | 'unpublishing' | 'deleting';
 
 type UrlExportKind = 'document' | 'preview' | 'live' | 'prod';
@@ -42,7 +44,10 @@ export default function GeneratePanel({ site, rows, productTypeConfigs, override
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [resetModalOpen, setResetModalOpen] = useState(false);
-  const [existenceStatus, setExistenceStatus] = useState<Record<string, ExistenceCheck>>({});
+  const [checkedExistence, setExistenceStatus] = useState<Record<string, ExistenceCheck>>({});
+  // Optional: the pre-generation duplicate scan only runs (and only affects the Generate set) when on.
+  const [detectDuplicates, setDetectDuplicates] = useState(false);
+  const existenceStatus = detectDuplicates ? checkedExistence : NO_EXISTENCE;
   const checkedPaths = useRef<Set<string>>(new Set());
   const dirListCache = useRef<Map<string, Set<string>>>(new Map());
   const [includeDuplicates, setIncludeDuplicates] = useState(false);
@@ -50,7 +55,6 @@ export default function GeneratePanel({ site, rows, productTypeConfigs, override
   const exportMenuRef = useRef<HTMLDivElement>(null);
   const [bulkProgress, setBulkProgress] = useState<{ op: BulkProgressOp; done: number; total: number } | null>(null);
   const [publishQaMode, setPublishQaMode] = useState<PublishQaConfig>({ mode: 'off' });
-  const [generateConcurrency, setGenerateConcurrency] = useState(GENERATE_CONCURRENCY);
 
   const actions = useDaDocumentActions<RowResult>(setResults, {
     afterDelete: (r) => ({ id: r.id, path: r.path, stage: 'pending' }),
@@ -76,7 +80,7 @@ export default function GeneratePanel({ site, rows, productTypeConfigs, override
   }, [results]);
 
   useEffect(() => {
-    if (results.length > 0) return;
+    if (!detectDuplicates || results.length > 0) return;
     const toCheck = previewRows.filter(
       (pr) => pr.hasConfig && pr.path && !checkedPaths.current.has(pr.path),
     );
@@ -137,7 +141,7 @@ export default function GeneratePanel({ site, rows, productTypeConfigs, override
         await headFallback(paths);
       }
     }, DEFAULT_CONCURRENCY);
-  }, [previewRows, results.length]);
+  }, [previewRows, results.length, detectDuplicates]);
 
   useEffect(() => {
     if (!showExportMenu) return;
@@ -291,7 +295,13 @@ export default function GeneratePanel({ site, rows, productTypeConfigs, override
         }
         const html = finalizeGeneratedDoc(applyTemplate(templateHtml, row), row, { generatedBatch });
         const qa = runGenerationQa(html);
-        if (existenceSnapshot[path] === 'exists') {
+        // With duplicate detection off there is no snapshot, so probe just this path to keep the
+        // pre-generation backup for documents that get overwritten.
+        let existed = existenceSnapshot[path] === 'exists';
+        if (existenceSnapshot[path] === undefined) {
+          try { existed = await docExists(path); } catch { /* skip versioning if check fails */ }
+        }
+        if (existed) {
           try {
             await createDocVersion(path, 'Pre-generation backup');
           } catch { /* best-effort: proceed with write even if versioning fails */ }
@@ -319,7 +329,7 @@ export default function GeneratePanel({ site, rows, productTypeConfigs, override
       }
     }
 
-    await Promise.all(Array.from({ length: Math.min(generateConcurrency, queue.length) }, worker));
+    await Promise.all(Array.from({ length: Math.min(GENERATE_CONCURRENCY, queue.length) }, worker));
     setBulkOp('idle');
   }
 
@@ -432,17 +442,15 @@ export default function GeneratePanel({ site, rows, productTypeConfigs, override
           </button>
         )}
 
-        <label className="flex items-center gap-1.5 text-xs text-gray-600" title="How many document writes run in parallel. Higher is faster but may hit DA rate limits; retry absorbs transient throttling.">
-          Write concurrency
+        <label className="flex items-center gap-2 cursor-pointer select-none text-xs text-gray-600" title="Scan for documents that already exist at the output paths. Optional; slows down large batches.">
           <input
-            type="number"
-            min={1}
-            max={24}
-            value={generateConcurrency}
+            type="checkbox"
+            checked={detectDuplicates}
             disabled={running}
-            onChange={(e) => setGenerateConcurrency(Math.max(1, Math.min(24, Number(e.target.value) || 1)))}
-            className="w-14 h-7 px-1.5 border border-gray-300 rounded-lg text-xs disabled:opacity-50"
+            onChange={(e) => setDetectDuplicates(e.target.checked)}
+            className="w-4 h-4 rounded border-gray-300 accent-indigo-600"
           />
+          Detect duplicates before generating
         </label>
 
         <div className="relative group inline-block">
