@@ -5,6 +5,7 @@ import * as XLSX from 'xlsx';
 import type { CsvRow, InputSummary } from '../types';
 import { lookupProductFromTemplate } from '../api/zazzleApi';
 import { runBatch, ZAZZLE_LOOKUP_CONCURRENCY } from '../lib/concurrency';
+import { findDuplicateProductIdRowIds } from '../lib/duplicates';
 
 interface Props {
   rows: CsvRow[];
@@ -100,14 +101,7 @@ function computeSummary(rows: CsvRow[]): InputSummary {
   
   const total = rows.length;
 
-  const productIdMap: Record<string, string[]> = {};
-  for (const r of rows) {
-    const id = r['product_id']?.trim();
-    if (id) (productIdMap[id] ??= []).push(r._id);
-  }
-  const duplicateProductIdRowIds = new Set(
-    Object.values(productIdMap).filter((ids) => ids.length > 1).flat(),
-  );
+  const duplicateProductIdRowIds = findDuplicateProductIdRowIds(rows);
 
   const slugMap: Record<string, string[]> = {};
   for (const r of rows) {
