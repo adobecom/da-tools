@@ -164,7 +164,7 @@ The largest and most stateful component. Its responsibilities:
 
 ### Duplicate detection (`computeSummary`)
 
-Builds two maps (`product_id → row ids`, `url_slug → row ids`), and treats any value shared by 2+ rows as a duplicate. Returns `duplicateProductIdRowIds`/`duplicateSlugRowIds` as `Set<string>` so lookups elsewhere are O(1).
+Builds two maps (`product_id → row ids`, `url_slug → row ids`), and treats any value shared by 2+ rows as a duplicate. Template IDs (`product_id`) are compared per use case — a row's `product_type`, which maps to a product folder via `ProductTypeConfig.outputDir` — via `findDuplicateProductIdRowIds` (`src/lib/duplicates.ts`): the same ID twice in one use case is a duplicate even with different slugs, while the same ID across different use cases is allowed. Slugs are compared across the whole input. The check covers rows in the current input only; whether a document already exists in DA is still decided by output path (slug) alone. Returns `duplicateProductIdRowIds`/`duplicateSlugRowIds` as `Set<string>` so lookups elsewhere are O(1).
 
 ### Validate vs. Hydrate
 
