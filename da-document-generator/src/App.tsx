@@ -26,6 +26,7 @@ export default function App() {
   const [outputDirValid, setOutputDirValid] = useState(false);
   const [results, setResults] = useState<RowResult[]>([]);
   const [generating, setGenerating] = useState(false);
+  const [onlyChanges, setOnlyChanges] = useState(false);
   const [proposalRevision, setProposalRevision] = useState(0);
 
   // Warn before leaving the page once data has been uploaded, so an author doesn't lose
@@ -98,7 +99,12 @@ export default function App() {
     }));
   }, [template.path, template.loadedPath, template.html, template.loading, template.error, selectedRows, output.outputDir, output.slugColumn, outputValid, proposalRevision]);
   const contentReview = useContentReview(proposedDocuments, results.length === 0 && !generating);
-  const canGenerate = contentReview.ready && results.length === 0 && !generating;
+  const reviewedDocuments = proposedDocuments.map(({ id }) => contentReview.reviews[id])
+    .filter((review): review is ReadyContentReview => review?.status === 'ready');
+  const generationTargets = onlyChanges
+    ? reviewedDocuments.filter((review) => review.comparison.status !== 'unchanged')
+    : reviewedDocuments;
+  const canGenerate = contentReview.ready && generationTargets.length > 0 && results.length === 0 && !generating;
 
   // Rows that will be generated + their resolved output paths — previewed in the Generate panel
   // before the author clicks Generate.
@@ -109,16 +115,21 @@ export default function App() {
 
   async function handleGenerate() {
     if (!canGenerate) return;
-    const work = proposedDocuments.map(({ id }) => contentReview.reviews[id])
-      .filter((review): review is ReadyContentReview => review?.status === 'ready');
-    setResults(work.map(({ document, currentHtml }): RowResult => ({
-      id: document.id, path: document.path, stage: 'pending', existedBeforeGeneration: currentHtml !== null,
-    })));
+    setResults(reviewedDocuments.map(({ document, currentHtml, comparison }): RowResult => {
+      const skipped = onlyChanges && comparison.status === 'unchanged';
+      return {
+        id: document.id,
+        path: document.path,
+        stage: skipped ? 'skipped' : 'pending',
+        existedBeforeGeneration: currentHtml !== null,
+        editUrl: skipped ? `https://da.live/edit#${document.path}` : undefined,
+      };
+    }));
     setGenerating(true);
     const patch = (id: string, changes: Partial<RowResult>) =>
       setResults((prev) => prev.map((r) => (r.id === id ? { ...r, ...changes } : r)));
 
-    await runBatch(work, async (review) => {
+    await runBatch(generationTargets, async (review) => {
       const { id } = review.document;
       patch(id, { stage: 'generating' });
       try {
@@ -199,6 +210,9 @@ export default function App() {
             canGenerate={canGenerate}
             generating={generating}
             selectedCount={selectedRows.length}
+            generationCount={onlyChanges ? generationTargets.length : selectedRows.length}
+            onlyChanges={onlyChanges}
+            onOnlyChangesChange={setOnlyChanges}
             previewRows={previewRows}
             reviews={contentReview.reviews}
             reviewAvailable={proposedDocuments.length > 0}

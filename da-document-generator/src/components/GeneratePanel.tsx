@@ -25,6 +25,9 @@ interface Props {
   canGenerate: boolean;
   generating: boolean;
   selectedCount: number;
+  generationCount: number;
+  onlyChanges: boolean;
+  onOnlyChangesChange: (enabled: boolean) => void;
   previewRows: PreviewRow[];
   reviews: Record<string, ContentReview>;
   reviewAvailable: boolean;
@@ -43,7 +46,7 @@ type UrlExportKind = 'document' | 'preview' | 'live';
 // Stages at which the source document exists in DA — used to decide which rows contribute a
 // document link to the URL export.
 const DOC_EXISTS_STAGES: ReadonlySet<RowStage> = new Set<RowStage>([
-  'generated', 'previewing', 'previewed', 'publishing', 'published', 'unpublishing', 'unpublished',
+  'generated', 'skipped', 'previewing', 'previewed', 'publishing', 'published', 'unpublishing', 'unpublished',
 ]);
 
 // Stages whose document has been written to DA and can therefore be deleted.
@@ -56,6 +59,9 @@ export default function GeneratePanel({
   canGenerate,
   generating,
   selectedCount,
+  generationCount,
+  onlyChanges,
+  onOnlyChangesChange,
   previewRows,
   reviews,
   reviewAvailable,
@@ -111,7 +117,7 @@ export default function GeneratePanel({
   useEffect(() => {
     setSelected((prev) => {
       if (prev.size === 0) return prev;
-      const valid = new Set(results.map((r) => r.id));
+      const valid = new Set(results.filter((r) => r.stage !== 'skipped').map((r) => r.id));
       let changed = false;
       const next = new Set<string>();
       for (const id of prev) {
@@ -152,13 +158,22 @@ export default function GeneratePanel({
     });
   }
 
-  const allSelected = results.length > 0 && results.every((r) => selected.has(r.id));
+  const selectableRows = results.filter((r) => r.stage !== 'skipped');
+  const allSelected = selectableRows.length > 0 && selectableRows.every((r) => selected.has(r.id));
 
   function toggleSelectAll() {
-    setSelected(allSelected ? new Set() : new Set(results.map((r) => r.id)));
+    setSelected(allSelected ? new Set() : new Set(selectableRows.map((r) => r.id)));
   }
 
-  const existingCount = previewRows.filter((pr) => existenceStatus[pr.path] === 'exists').length;
+  const unchangedCount = previewRows.filter(({ id }) => {
+    const review = reviews[id];
+    return review?.status === 'ready' && review.comparison.status === 'unchanged';
+  }).length;
+  const existingCount = previewRows.filter(({ id, path }) => {
+    const review = reviews[id];
+    return existenceStatus[path] === 'exists'
+      && (!onlyChanges || (review?.status === 'ready' && review.comparison.status !== 'unchanged'));
+  }).length;
   const running = generating || bulkOp !== 'idle';
 
   const comparisonFailed = previewRows.some(({ id }) => reviews[id]?.status === 'error');
@@ -174,6 +189,7 @@ export default function GeneratePanel({
     previewed: results.filter((r) => ['previewed', 'publishing', 'published'].includes(r.stage)).length,
     published: results.filter((r) => r.stage === 'published').length,
     error: results.filter((r) => r.stage === 'error').length,
+    skipped: results.filter((r) => r.stage === 'skipped').length,
   };
 
   // Each bulk op acts on the CHECKED rows that are valid for that op's stage (selection ∩ eligible
@@ -291,19 +307,32 @@ export default function GeneratePanel({
           className="w-max cursor-pointer rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-40"
         >
           {generating
-            ? `Generating… ${counts.generated + counts.error} / ${results.length}`
-            : `Generate ${selectedCount} ${selectedCount === 1 ? 'row' : 'rows'}`}
+            ? `Generating… ${counts.generated + counts.error} / ${results.length - counts.skipped}`
+            : `Generate ${generationCount} ${generationCount === 1 ? 'row' : 'rows'}`}
         </button>
 
         {preview && (
-          <button
-            type="button"
-            onClick={onRefreshReviews}
-            disabled={running || !reviewAvailable}
-            className="cursor-pointer rounded-lg border border-gray-200 px-4 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            Refresh comparison
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={onRefreshReviews}
+              disabled={running || !reviewAvailable}
+              className="cursor-pointer rounded-lg border border-gray-200 px-4 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Refresh comparison
+            </button>
+            <label className="flex items-center gap-2 text-sm text-gray-700">
+              <input
+                type="checkbox"
+                aria-label="Generate only new or changed documents"
+                checked={onlyChanges}
+                onChange={(event) => onOnlyChangesChange(event.target.checked)}
+                disabled={running}
+                className="cursor-pointer"
+              />
+              Generate only new or changed documents
+            </label>
+          </>
         )}
 
         {results.length > 0 && (
@@ -374,7 +403,8 @@ export default function GeneratePanel({
                 {counts.generated > 0 && <span className="font-medium text-green-600">{counts.generated} generated </span>}
                 {counts.previewed > 0 && <span className="font-medium text-indigo-600">{counts.previewed} previewed </span>}
                 {counts.published > 0 && <span className="font-medium text-green-700">{counts.published} published </span>}
-                {counts.error > 0 && <span className="font-medium text-red-600">{counts.error} error</span>}
+                {counts.error > 0 && <span className="font-medium text-red-600">{counts.error} error </span>}
+                {counts.skipped > 0 && <span className="font-medium text-gray-600">{counts.skipped} unchanged skipped</span>}
               </p>
             )}
             <div ref={exportMenuRef} className="relative">
@@ -423,15 +453,23 @@ export default function GeneratePanel({
 
       {preview && previewRows.length > 0 && (
         <p className="text-sm text-gray-500">
-          Review changes for {previewRows.length} document{previewRows.length === 1 ? '' : 's'} before generating.
+          Review changes for {selectedCount} selected document{selectedCount === 1 ? '' : 's'} before generating.
           {existingCount > 0 && (
             <span className="ml-1 font-medium text-amber-600">
               · {existingCount} already exist{existingCount === 1 ? 's' : ''} and will be updated.
             </span>
           )}
+          {onlyChanges && unchangedCount > 0 && (
+            <span className="ml-1 font-medium text-gray-600">
+              · {unchangedCount} unchanged will be skipped.
+            </span>
+          )}
         </p>
       )}
 
+      {preview && onlyChanges && previewRows.length > 0 && unchangedCount === previewRows.length && (
+        <p role="status" className="text-sm text-gray-600">All selected documents are unchanged. Nothing to generate.</p>
+      )}
       {preview && reviewing && <p role="status" className="text-sm text-gray-500">Comparing current DA content...</p>}
       {preview && !reviewAvailable && previewRows.length > 0 && (
         <p className="text-sm text-gray-500">Complete the template and output settings to compare content.</p>
@@ -455,6 +493,7 @@ export default function GeneratePanel({
                     <input
                       type="checkbox"
                       checked={allSelected}
+                      disabled={selectableRows.length === 0}
                       onChange={toggleSelectAll}
                       aria-label="Select all rows"
                       className="cursor-pointer"
@@ -495,7 +534,8 @@ export default function GeneratePanel({
                               ) : (
                                 <span className="text-gray-700">{pr.path}</span>
                               )}
-                              <ExistenceBadge status={existenceStatus[pr.path]} />
+                              <ExistenceBadge status={onlyChanges && review?.status === 'ready'
+                                && review.comparison.status === 'unchanged' ? undefined : existenceStatus[pr.path]} />
                             </span>
                           </td>
                           <td className="px-3 py-1.5">
@@ -532,6 +572,7 @@ export default function GeneratePanel({
                           <input
                             type="checkbox"
                             checked={selected.has(r.id)}
+                            disabled={r.stage === 'skipped'}
                             onChange={() => toggleSelect(r.id)}
                             aria-label={`Select ${r.path}`}
                             className="cursor-pointer"
@@ -553,7 +594,11 @@ export default function GeneratePanel({
                             ) : (
                               r.path
                             )}
-                            <ExistenceOutcomeBadge status={r.existedBeforeGeneration ? 'exists' : 'not-found'} />
+                            {r.stage === 'skipped' ? (
+                              <span className="rounded border border-gray-200 bg-gray-50 px-1.5 py-0.5 font-sans text-[10px] font-medium text-gray-600">Unchanged</span>
+                            ) : (
+                              <ExistenceOutcomeBadge status={r.existedBeforeGeneration ? 'exists' : 'not-found'} />
+                            )}
                           </span>
                         </td>
                         <td className="px-3 py-1.5 text-xs text-gray-400">-</td>

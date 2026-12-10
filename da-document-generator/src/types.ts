@@ -7,6 +7,7 @@ export type RowStage =
   | 'pending'
   | 'generating'
   | 'generated'
+  | 'skipped'
   | 'qa-fail'
   | 'previewing'
   | 'previewed'

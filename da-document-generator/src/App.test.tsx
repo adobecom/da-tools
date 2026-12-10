@@ -23,7 +23,7 @@ vi.mock('./components/DataUpload', () => ({
   }) => (
     <button onClick={() => {
       onLoaded(importedRows, 'test.csv');
-      onSelectionChange(new Set(['1']));
+      onSelectionChange(new Set(importedRows.map((row) => row._id)));
     }}>Load test data</button>
   ),
 }));
@@ -44,6 +44,12 @@ function button(label: string) {
   const found = Array.from(container.querySelectorAll('button')).find((element) => element.textContent === label);
   if (!found) throw new Error(`Missing button: ${label}`);
   return found;
+}
+
+async function toggleOnlyChanges() {
+  const input = container.querySelector<HTMLInputElement>('input[aria-label="Generate only new or changed documents"]');
+  if (!input) throw new Error('Missing selective-generation option');
+  await act(async () => input.click());
 }
 
 async function prepare() {
@@ -169,5 +175,67 @@ describe('pre-generation review UI', () => {
     await act(async () => button('Refresh comparison').click());
     expect(button('Generate 1 row').disabled).toBe(false);
     expect(postDoc).not.toHaveBeenCalled();
+  });
+
+  it('generates only new/changed paths and skips unchanged paths without backups or writes', async () => {
+    importedRows = [
+      { _id: '1', title: 'Same title', slug: 'same' },
+      { _id: '2', title: 'Changed title', slug: 'changed' },
+      { _id: '3', title: 'New title', slug: 'new' },
+    ];
+    vi.mocked(readDoc).mockImplementation(async (path) => {
+      if (path.endsWith('/same')) return '<main><p>Same title</p></main>';
+      if (path.endsWith('/changed')) return '<main><p>Old title</p></main>';
+      if (path.endsWith('/new')) return null;
+      throw new Error(`Unexpected source path: ${path}`);
+    });
+    await prepare();
+    expect(button('Generate 3 rows').disabled).toBe(false);
+    await toggleOnlyChanges();
+    expect(button('Generate 2 rows').disabled).toBe(false);
+    expect(container.textContent).toContain('1 unchanged will be skipped');
+    vi.mocked(readDoc).mockClear();
+    await act(async () => button('Generate 2 rows').click());
+    const base = '/adobecom/da-express-milo/drafts/maxn/color-test';
+    expect(vi.mocked(postDoc).mock.calls.map(([path]) => path).sort()).toEqual([`${base}/changed`, `${base}/new`]);
+    expect(createDocVersion).toHaveBeenCalledExactlyOnceWith(`${base}/changed`, 'Pre-generation backup');
+    expect(vi.mocked(readDoc).mock.calls.some(([path]) => path.endsWith('/same'))).toBe(false);
+    expect(container.textContent).toContain('1 unchanged skipped');
+    const skippedRow = Array.from(container.querySelectorAll('tbody > tr')).find((row) => row.textContent?.includes(`${base}/same`));
+    expect(skippedRow?.textContent).toContain('Skipped');
+    expect(skippedRow?.textContent).not.toContain('Updated');
+    expect(skippedRow?.querySelector<HTMLInputElement>('input[type="checkbox"]')?.disabled).toBe(true);
+    const selectAll = container.querySelector<HTMLInputElement>('input[aria-label="Select all rows"]');
+    if (!selectAll) throw new Error('Missing select-all checkbox');
+    await act(async () => selectAll.click());
+    expect(container.textContent).toContain('2 selected');
+    expect(button('Preview 2 documents').disabled).toBe(false);
+    expect(button('Delete 2 documents').disabled).toBe(false);
+  });
+
+  it('shows no work for all-unchanged content but preserves default generation when the option is off', async () => {
+    vi.mocked(readDoc).mockResolvedValue('<main><p>Proposed title</p></main>');
+    await prepare();
+    await toggleOnlyChanges();
+    expect(button('Generate 0 rows').disabled).toBe(true);
+    expect(container.textContent).toContain('All selected documents are unchanged. Nothing to generate.');
+    expect(postDoc).not.toHaveBeenCalled();
+    expect(createDocVersion).not.toHaveBeenCalled();
+    await toggleOnlyChanges();
+    expect(button('Generate 1 row').disabled).toBe(false);
+    await act(async () => button('Generate 1 row').click());
+    expect(postDoc).toHaveBeenCalledOnce();
+    expect(createDocVersion).toHaveBeenCalledOnce();
+  });
+
+  it('does not let selective generation bypass a failed comparison', async () => {
+    vi.mocked(readDoc).mockRejectedValueOnce(new Error('403: Forbidden'));
+    await prepare();
+    await toggleOnlyChanges();
+    expect(button('Generate 0 rows').disabled).toBe(true);
+    expect(container.textContent).toContain('Comparison failed');
+    expect(container.textContent).not.toContain('Nothing to generate.');
+    expect(postDoc).not.toHaveBeenCalled();
+    expect(createDocVersion).not.toHaveBeenCalled();
   });
 });

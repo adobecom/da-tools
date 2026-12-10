@@ -11,6 +11,11 @@ Opens in DA at: **https://da.live/app/adobecom/da-tools/da-document-generator/di
 3. **Review changes** — each output path shows **New**, **Changed**, **Unchanged**, or **Comparison failed**. **View diff** expands a read-only, side-by-side comparison of current DA source and proposed output. Text, links, images, block structure, and authored metadata are compared; formatting noise and generated timestamps are excluded, with timestamps shown separately. **Refresh comparison** re-reads DA without writing anything.
 4. **Generate** — writes the exact reviewed HTML for each selected row (versioning any existing doc first), then preview / publish per row or in bulk. Generation waits for successful comparisons; read errors and duplicate output paths block it. Input changes invalidate comparisons. Existing source is re-read before writing; a changed, newly created, or deleted document blocks that row, as does a failed backup. Reset results to prepare another generation.
 
+Enable **Generate only new or changed documents** to create missing paths and update only paths with
+detected content differences. Unchanged documents are skipped without backups or writes and are excluded
+from bulk actions. Generated timestamps and formatting noise do not count as differences. The option is
+off by default; if every selected document is unchanged, Generate is disabled with a no-changes message.
+
 The comparison uses **DA source**, not the published page. Source rechecks are conservative and include
 timestamp/formatting changes. They are not an atomic lock: another edit between the final read and write
 can still race with generation.

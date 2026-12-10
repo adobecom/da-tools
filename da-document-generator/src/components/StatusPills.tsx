@@ -46,6 +46,9 @@ export function GeneratePill({
   onDelete: () => void;
 }) {
   const { stage, error } = result;
+  if (stage === 'skipped') {
+    return <span className="text-gray-500 font-medium" title="Skipped: content matches the reviewed DA source. No backup or write was performed.">Skipped</span>;
+  }
   if (stage === 'generating') return <span className="text-blue-600 font-medium">Generating…</span>;
   if (stage === 'deleting') return <span className="text-red-500 font-medium">Deleting…</span>;
   if (stage === 'error') {
