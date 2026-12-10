@@ -37,7 +37,7 @@ export function parseJson(text: string): CsvRow[] {
   return withIds(objects);
 }
 
-export async function loadDataUrl(value: string): Promise<CsvRow[]> {
+export async function loadDataUrl(value: string, signal?: AbortSignal): Promise<CsvRow[]> {
   let url: URL;
   try {
     url = new URL(value.trim());
@@ -50,7 +50,7 @@ export async function loadDataUrl(value: string): Promise<CsvRow[]> {
 
   let response: Response;
   try {
-    response = await fetch(url.href, { cache: 'no-store', credentials: 'omit' });
+    response = await fetch(url.href, { cache: 'no-store', credentials: 'omit', signal });
   } catch {
     throw new Error('Could not fetch the JSON URL. Check your connection and that the URL allows cross-origin requests.');
   }

@@ -119,7 +119,7 @@ export default function OutputPanel({
           Document name
           <select
             className={inputCls}
-            value={output.slugColumn}
+            value={columns.includes(output.slugColumn) ? output.slugColumn : ''}
             onChange={(e) => setOutput((o) => ({ ...o, slugColumn: e.target.value }))}
           >
             <option value="">— select —</option>
@@ -132,6 +132,16 @@ export default function OutputPanel({
               );
             })}
           </select>
+          {output.slugColumn && !columns.includes(output.slugColumn) && (
+            <span role="alert" className="text-amber-700">
+              Remembered column "{output.slugColumn}" is not in this data. Select a document-name column.
+            </span>
+          )}
+          {columns.includes(output.slugColumn) && !completeCols.has(output.slugColumn) && (
+            <span className="text-amber-700">
+              Every selected row needs a value in "{output.slugColumn}" before generating.
+            </span>
+          )}
         </label>
       </div>
 

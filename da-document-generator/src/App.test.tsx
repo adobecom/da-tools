@@ -5,6 +5,7 @@ import App from './App';
 import { cat, checkDirectoryExists, createDocVersion, postDoc, readDoc, setToken } from './api/daApi';
 import * as buildDoc from './lib/buildDoc';
 import type { CsvRow } from './types';
+import { DEFAULT_PREFERENCES, PREFERENCES_KEY } from './lib/preferences';
 
 vi.mock('./api/daApi', async (importOriginal) => ({
   ...await importOriginal<typeof import('./api/daApi')>(),
@@ -21,7 +22,7 @@ vi.mock('./components/DataUpload', () => ({
     onSelectionChange: (ids: Set<string>) => void;
   }) => (
     <button onClick={() => {
-      onLoaded([{ _id: '1', title: 'Proposed title', slug: 'target' }], 'test.csv');
+      onLoaded(importedRows, 'test.csv');
       onSelectionChange(new Set(['1']));
     }}>Load test data</button>
   ),
@@ -30,6 +31,14 @@ vi.mock('./components/DataUpload', () => ({
 let root: Root;
 let container: HTMLDivElement;
 const currentHtml = '<main><p>Existing title</p></main>';
+let importedRows: CsvRow[];
+
+function changeInput(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+  if (!setter) throw new Error('Input value setter is unavailable');
+  setter.call(input, value);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
 
 function button(label: string) {
   const found = Array.from(container.querySelectorAll('button')).find((element) => element.textContent === label);
@@ -52,6 +61,8 @@ async function prepare() {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  localStorage.clear();
+  importedRows = [{ _id: '1', title: 'Proposed title', slug: 'target' }];
   vi.useFakeTimers();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   setToken('test-token');
@@ -72,6 +83,60 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  localStorage.clear();
+});
+
+describe('remembered input settings', () => {
+  it('saves template/output inputs and restores the column after re-upload without caching data', async () => {
+    await prepare();
+    const inputs = Array.from(container.querySelectorAll<HTMLInputElement>('input:not([type="checkbox"])'));
+    const template = inputs[0];
+    const output = inputs[1];
+    await act(async () => changeInput(template, '/org/site/my-template'));
+    await act(async () => changeInput(output, '/org/site/drafts'));
+    await act(async () => vi.advanceTimersByTimeAsync(450));
+    const saved = JSON.parse(localStorage.getItem(PREFERENCES_KEY)!);
+    expect(saved).toMatchObject({ templatePath: '/org/site/my-template', outputDir: '/org/site/drafts', slugColumn: 'slug' });
+    expect(Object.keys(saved).sort()).toEqual(['jsonUrl', 'outputDir', 'slugColumn', 'source', 'templatePath', 'version']);
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await act(async () => root.render(<App />));
+    expect(container.querySelector('input')?.value).toBe('/org/site/my-template');
+    expect(container.querySelector('select')).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(450));
+    await act(async () => button('Load test data').click());
+    await act(async () => vi.advanceTimersByTimeAsync(450));
+    expect(container.querySelector('select')?.value).toBe('slug');
+    expect(button('Generate 1 row').disabled).toBe(false);
+    expect(readDoc).toHaveBeenCalledWith('/org/site/drafts/target', expect.any(AbortSignal));
+  });
+
+  it.each(['missing', 'incomplete'])('blocks a %s remembered document-name column', async (kind) => {
+    if (kind === 'incomplete') importedRows = [{ _id: '1', title: 'Title', slug: '' }];
+    localStorage.setItem(PREFERENCES_KEY, JSON.stringify({
+      version: 1, ...DEFAULT_PREFERENCES, slugColumn: kind === 'missing' ? 'old-column' : 'slug',
+    }));
+    await act(async () => root.render(<App />));
+    await act(async () => vi.advanceTimersByTimeAsync(450));
+    await act(async () => button('Load test data').click());
+    await act(async () => vi.advanceTimersByTimeAsync(450));
+    expect(button('Generate 1 row').disabled).toBe(true);
+    expect(readDoc).not.toHaveBeenCalled();
+    expect(container.textContent).toContain(kind === 'missing' ? 'not in this data' : 'Every selected row needs a value');
+  });
+
+  it('reports blocked storage while retaining usable inputs', async () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new DOMException('Blocked', 'SecurityError'); });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError'); });
+    await act(async () => root.render(<App />));
+    expect(container.textContent).toContain('could not be restored');
+    const input = container.querySelector('input');
+    if (!input) throw new Error('Missing template input');
+    await act(async () => changeInput(input, '/org/site/another-template'));
+    expect(input.value).toBe('/org/site/another-template');
+    expect(container.textContent).toContain('could not be saved');
+    expect(postDoc).not.toHaveBeenCalled();
+  });
 });
 
 describe('pre-generation review UI', () => {

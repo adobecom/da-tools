@@ -1,27 +1,27 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { CsvRow, OutputState, RowResult, TemplateState } from './types';
 import { cat, validateTemplate, getToken } from './api/daApi';
 import { runBatch, GENERATE_CONCURRENCY } from './lib/concurrency';
 import { buildBakedDoc, resolveOutputPath } from './lib/buildDoc';
 import { writeReviewedDocument, type ReadyContentReview } from './lib/contentReview';
 import { useContentReview } from './hooks/useContentReview';
+import { useGeneratorPreferences } from './hooks/useGeneratorPreferences';
 import { useBeforeUnload } from './hooks/useBeforeUnload';
 import TemplatePanel from './components/TemplatePanel';
 import DataUpload from './components/DataUpload';
 import OutputPanel from './components/OutputPanel';
 import GeneratePanel from './components/GeneratePanel';
 
-const DEFAULT_TEMPLATE_PATH = '/adobecom/da-express-milo/es/express/colors/default';
-
 export default function App() {
+  const { preferences, updatePreferences, storageError } = useGeneratorPreferences();
   const [rows, setRows] = useState<CsvRow[]>([]);
   const [fileName, setFileName] = useState('');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [template, setTemplate] = useState<TemplateState>({
-    path: DEFAULT_TEMPLATE_PATH, html: null, validation: null, error: null, loading: false,
+    path: preferences.templatePath, html: null, validation: null, error: null, loading: false,
   });
   const [output, setOutput] = useState<OutputState>({
-    outputDir: '/adobecom/da-express-milo/drafts/maxn/color-test', slugColumn: '',
+    outputDir: preferences.outputDir, slugColumn: preferences.slugColumn,
   });
   const [outputDirValid, setOutputDirValid] = useState(false);
   const [results, setResults] = useState<RowResult[]>([]);
@@ -37,6 +37,25 @@ export default function App() {
     [rows],
   );
   const selectedRows = useMemo(() => rows.filter((r) => selectedIds.has(r._id)), [rows, selectedIds]);
+
+  useEffect(() => {
+    updatePreferences({
+      templatePath: template.path,
+      outputDir: output.outputDir,
+      slugColumn: output.slugColumn,
+    });
+  }, [template.path, output.outputDir, output.slugColumn, updatePreferences]);
+
+  const handleDataLoaded = useCallback((data: CsvRow[], name: string) => {
+    setRows(data);
+    setFileName(name);
+  }, []);
+  const handleSourceChange = useCallback((source: 'file' | 'url') => {
+    updatePreferences({ source });
+  }, [updatePreferences]);
+  const handleUrlLoaded = useCallback((jsonUrl: string) => {
+    updatePreferences({ source: 'url', jsonUrl });
+  }, [updatePreferences]);
 
   // Live-validate the template whenever its path changes (debounced) — replaces the Validate
   // button. Fires on mount for the default path. The `cancelled` guard drops stale responses.
@@ -65,7 +84,8 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [template.path]);
 
-  const outputValid = !!output.outputDir && !!output.slugColumn && outputDirValid;
+  const outputValid = !!output.outputDir && outputDirValid && columns.includes(output.slugColumn)
+    && selectedRows.every((row) => !!row[output.slugColumn]?.trim());
   const proposedDocuments = useMemo(() => {
     const html = template.html;
     if (!html || template.loadedPath !== template.path.trim()
@@ -126,6 +146,15 @@ export default function App() {
             No DA token — open this tool from da.live, or set <code>VITE_DA_TOKEN</code> for local dev.
           </p>
         )}
+        <p className="mt-2 text-xs text-gray-500">
+          Input settings are remembered in this browser. The last JSON URL reloads automatically;
+          local files must be selected again. Imported data and DA tokens are not saved.
+        </p>
+        {storageError && (
+          <p role="alert" className="mt-2 rounded border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+            {storageError}
+          </p>
+        )}
       </header>
 
       <Step n={1} title="Add Template">
@@ -142,7 +171,11 @@ export default function App() {
           fileName={fileName}
           placeholders={template.validation?.placeholders ?? []}
           selectedIds={selectedIds}
-          onLoaded={(r, f) => { setRows(r); setFileName(f); }}
+          initialSource={preferences.source}
+          initialUrl={preferences.jsonUrl}
+          onSourceChange={handleSourceChange}
+          onUrlLoaded={handleUrlLoaded}
+          onLoaded={handleDataLoaded}
           onSelectionChange={setSelectedIds}
         />
       </Step>

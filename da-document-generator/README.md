@@ -15,6 +15,40 @@ The comparison uses **DA source**, not the published page. Source rechecks are c
 timestamp/formatting changes. They are not an atomic lock: another edit between the final read and write
 can still race with generation.
 
+## Remembered inputs
+
+Steps 1-3 remember the last template path, data-source mode, successfully loaded JSON URL, output
+directory, and document-name column in this browser's local storage. On reopening in URL mode, the tool
+fetches that URL again without credentials and selects the freshly loaded rows. It never restores old
+dataset contents, row selections, generation results, permissions, or DA tokens. Local files must be
+selected again. A remembered document-name column must exist and contain values in the selected rows
+before generation is enabled.
+
+Settings are scoped to the tool's browser origin (including the feature-branch host), not shared across
+devices or branches. Blocked/corrupt browser storage shows a warning; the current inputs remain usable.
+
+## Rendered diffs: investigation
+
+**Recommended next view: an authored-content diff**, alongside the existing HTML view. Render the same
+stored review snapshots as headings, paragraphs, links, images and DA blocks (editor-style tables), with
+inline insertions/deletions and outlines for changed blocks. This stays read-only, needs no preview
+publication, and is more useful to authors than HTML tags. It requires a sanitized DOM renderer and
+structure-aware diffing; links/media must resolve against the target document's site/path. Preserve a
+separate explanation for changed link URLs, image sources and metadata, which text-only diffs miss.
+
+DA already has relevant prior art in its [authored comparison renderer](https://da.live/blocks/canvas/ew-comparison/comparison.js)
+and [HTML diff presentation](https://da.live/blocks/edit/prose/diff/generate-diff.js). These are internal
+modules rather than stable APIs to import directly. The [SDK's `openComparison`](https://da.live/nx/utils/sdk.js)
+accepts existing source paths or editor/preview/live operands, not arbitrary proposed HTML; the
+[standalone app shell](https://da.live/nx/blocks/shell/panels.js) does not route comparison actions. The
+editor's comparison can also save its document, so it is not a drop-in read-only pre-generation review.
+
+**A fully styled page/pixel diff is possible but substantially larger.** DA source is not the final
+EDS page: matching the delivered layout needs the target site's CSS, block decoration/runtime,
+asset resolution and a fixed viewport. Pixel comparisons also need stable fonts, images and disabled
+animations. A faithful proposed-page preview needs an isolated rendering pipeline; silently writing
+temporary DA documents just to preview would violate the current read-only comparison contract.
+
 ## What gets written
 
 Each generated document is the template with its `{{tokens}}` filled in from the row — nothing else from your data is added:

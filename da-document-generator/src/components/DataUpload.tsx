@@ -1,4 +1,4 @@
-import { useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import type { CsvRow } from '../types';
 import { loadDataUrl, parseDataFile } from '../lib/parseData';
 
@@ -8,6 +8,10 @@ interface Props {
   /** Placeholder tokens found in the validated template — used to flag columns that get dropped. */
   placeholders: string[];
   selectedIds: Set<string>;
+  initialSource?: 'file' | 'url';
+  initialUrl?: string;
+  onSourceChange?: (source: 'file' | 'url') => void;
+  onUrlLoaded?: (url: string) => void;
   onLoaded: (rows: CsvRow[], fileName: string) => void;
   onSelectionChange: (ids: Set<string>) => void;
 }
@@ -17,13 +21,43 @@ export default function DataUpload({
   fileName,
   placeholders,
   selectedIds,
+  initialSource = 'file',
+  initialUrl = '',
+  onSourceChange,
+  onUrlLoaded,
   onLoaded,
   onSelectionChange,
 }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [parsing, setParsing] = useState(false);
-  const [source, setSource] = useState<'file' | 'url'>('file');
-  const [url, setUrl] = useState('');
+  const [source, setSource] = useState(initialSource);
+  const [url, setUrl] = useState(initialUrl);
+  const [initialRequest] = useState(() => initialSource === 'url' && initialUrl.trim() ? initialUrl : null);
+
+  async function loadUrl(value: string, signal?: AbortSignal) {
+    setParsing(true);
+    setError(null);
+    try {
+      const parsed = await loadDataUrl(value, signal);
+      if (signal?.aborted) return;
+      onLoaded(parsed, value.trim());
+      onSelectionChange(new Set(parsed.map((row) => row._id)));
+      onUrlLoaded?.(value.trim());
+    } catch (err) {
+      if (!signal?.aborted) setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (!signal?.aborted) setParsing(false);
+    }
+  }
+
+  // Restore only the mount-time URL; subsequent edits still require Load JSON.
+  useEffect(() => {
+    if (!initialRequest) return;
+    const controller = new AbortController();
+    void loadUrl(initialRequest, controller.signal);
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialRequest]);
 
   async function handleFile(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -45,17 +79,7 @@ export default function DataUpload({
   async function handleUrl(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (parsing) return;
-    setParsing(true);
-    setError(null);
-    try {
-      const parsed = await loadDataUrl(url);
-      onLoaded(parsed, url.trim());
-      onSelectionChange(new Set(parsed.map((r) => r._id)));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setParsing(false);
-    }
+    await loadUrl(url);
   }
 
   const columns = rows.length ? Object.keys(rows[0]).filter((k) => k !== '_id') : [];
@@ -85,7 +109,7 @@ export default function DataUpload({
             type="button"
             aria-pressed={source === option}
             disabled={parsing}
-            onClick={() => { setSource(option); setError(null); }}
+            onClick={() => { setSource(option); onSourceChange?.(option); setError(null); }}
             className={`rounded-lg border px-3 py-1.5 text-sm disabled:opacity-50 ${
               source === option ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-gray-300 text-gray-700'
             }`}
