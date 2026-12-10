@@ -38,11 +38,13 @@ export interface RowResult {
   previewUrl?: string;
   liveUrl?: string;
   qa?: QaResult;
+  existedBeforeGeneration?: boolean;
 }
 
 /** Template input + fetch/validation state (App-level). */
 export interface TemplateState {
   path: string;
+  loadedPath?: string;
   html: string | null;
   validation: TemplateValidation | null;
   error: string | null;

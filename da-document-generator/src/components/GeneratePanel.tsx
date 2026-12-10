@@ -1,9 +1,9 @@
 import { Fragment, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import type { RowResult, RowStage } from '../types';
 import { useDaDocumentActions, type BulkProgressOp, type PublishQaConfig } from '../hooks/useDaDocumentActions';
-import { docExists, listDirDocPaths } from '../api/daApi';
-import { runBatch, DEFAULT_CONCURRENCY, EXISTENCE_CHECK_CONCURRENCY } from '../lib/concurrency';
+import type { ContentReview } from '../lib/contentReview';
 import ConfirmModal from './ConfirmModal';
+import ContentDiffPanel from './ContentDiffPanel';
 import {
   GeneratePill,
   PreviewPill,
@@ -26,6 +26,9 @@ interface Props {
   generating: boolean;
   selectedCount: number;
   previewRows: PreviewRow[];
+  reviews: Record<string, ContentReview>;
+  reviewAvailable: boolean;
+  onRefreshReviews: () => void;
   onGenerate: () => void;
   onReset: () => void;
   results: RowResult[];
@@ -54,12 +57,16 @@ export default function GeneratePanel({
   generating,
   selectedCount,
   previewRows,
+  reviews,
+  reviewAvailable,
+  onRefreshReviews,
   onGenerate,
   onReset,
   results,
   setResults,
 }: Props) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [expandedReviews, setExpandedReviews] = useState<Set<string>>(new Set());
   // Which result rows are checked. Selection drives every bulk op (preview/publish/unpublish/delete);
   // it PERSISTS across ops so the author can chain preview → publish → … on the same set (mirrors
   // da-document-manager). Keyed by row `id` (results are keyed by id, not path).
@@ -69,9 +76,6 @@ export default function GeneratePanel({
   const bulkTargets = useRef<Set<string>>(new Set());
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [resetModalOpen, setResetModalOpen] = useState(false);
-  const [existenceStatus, setExistenceStatus] = useState<Record<string, ExistenceCheck>>({});
-  const checkedPaths = useRef<Set<string>>(new Set());
-  const dirListCache = useRef<Map<string, Set<string>>>(new Map());
   const [showExportMenu, setShowExportMenu] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement>(null);
   const [bulkProgress, setBulkProgress] = useState<{ op: BulkProgressOp; done: number; total: number } | null>(null);
@@ -91,60 +95,15 @@ export default function GeneratePanel({
   const preview = results.length === 0;
   const showTable = results.length > 0 || previewRows.length > 0;
 
-  // While previewing (results empty), probe DA for each output path so the author sees which
-  // rows will OVERWRITE an existing document before clicking Generate. Results are cached by path
-  // (`checkedPaths`) so re-renders don't re-hit the API; the map persists through generation so the
-  // per-row outcome badge can report "Created" vs "Updated" from the pre-generation snapshot.
-  useEffect(() => {
-    if (results.length > 0) return;
-    const toCheck = previewRows.filter((pr) => pr.path && !checkedPaths.current.has(pr.path));
-    if (toCheck.length === 0) return;
-    toCheck.forEach((pr) => checkedPaths.current.add(pr.path));
-    setExistenceStatus((prev) => {
-      const next = { ...prev };
-      for (const pr of toCheck) next[pr.path] = 'checking';
-      return next;
-    });
-    // Group candidates by parent directory and resolve existence with one `/list` per directory
-    // (from an in-memory set) instead of one HEAD per document; a listing that fails routes just
-    // that directory's candidates to the per-path HEAD fallback.
-    const byDir = new Map<string, string[]>();
-    for (const pr of toCheck) {
-      const dir = pr.path.slice(0, pr.path.lastIndexOf('/'));
-      const bucket = byDir.get(dir);
-      if (bucket) bucket.push(pr.path);
-      else byDir.set(dir, [pr.path]);
+  const existenceStatus: Record<string, ExistenceCheck> = {};
+  for (const { id, path } of previewRows) {
+    const review = reviews[id];
+    if (review) {
+      existenceStatus[path] = review.status === 'ready'
+        ? review.currentHtml === null ? 'not-found' : 'exists'
+        : review.status === 'error' ? 'error' : 'checking';
     }
-
-    const resolveFromSet = (paths: string[], existing: Set<string>) =>
-      setExistenceStatus((prev) => {
-        const next = { ...prev };
-        for (const p of paths) next[p] = existing.has(p) ? 'exists' : 'not-found';
-        return next;
-      });
-
-    const headFallback = (paths: string[]) =>
-      runBatch(paths, async (p) => {
-        try {
-          const exists = await docExists(p);
-          setExistenceStatus((prev) => ({ ...prev, [p]: exists ? 'exists' : 'not-found' }));
-        } catch {
-          setExistenceStatus((prev) => ({ ...prev, [p]: 'error' }));
-        }
-      }, EXISTENCE_CHECK_CONCURRENCY);
-
-    void runBatch([...byDir.entries()], async ([dir, paths]) => {
-      const cached = dirListCache.current.get(dir);
-      if (cached) { resolveFromSet(paths, cached); return; }
-      try {
-        const existing = await listDirDocPaths(dir);
-        dirListCache.current.set(dir, existing); // cache only after a fully successful listing
-        resolveFromSet(paths, existing);
-      } catch {
-        await headFallback(paths);
-      }
-    }, DEFAULT_CONCURRENCY);
-  }, [previewRows, results.length]);
+  }
 
   // Keep the selection valid as rows come and go: prune ids that no longer exist (e.g. after a bulk
   // delete removes rows from `results`) so the count + select-all stay correct while surviving boxes
@@ -202,15 +161,10 @@ export default function GeneratePanel({
   const existingCount = previewRows.filter((pr) => existenceStatus[pr.path] === 'exists').length;
   const running = generating || bulkOp !== 'idle';
 
-  // True while the pre-generation existence sweep is still resolving (some path unchecked or
-  // in-flight). Generate stays disabled until the final duplicate count is known.
-  const existenceChecking =
-    results.length === 0 &&
-    previewRows.some((pr) => {
-      if (!pr.path) return false;
-      const s = existenceStatus[pr.path];
-      return s === undefined || s === 'checking';
-    });
+  const comparisonFailed = previewRows.some(({ id }) => reviews[id]?.status === 'error');
+  const reviewing = reviewAvailable && previewRows.some(({ id }) =>
+    !reviews[id] || reviews[id].status === 'checking',
+  );
 
   // Stage tallies for the summary line only (button eligibility is selection-driven, below).
   const counts = {
@@ -275,9 +229,7 @@ export default function GeneratePanel({
     setResetModalOpen(false);
     onReset();
     setSelected(new Set());
-    setExistenceStatus({});
-    checkedPaths.current.clear();
-    dirListCache.current.clear();
+    setExpandedReviews(new Set());
     setBulkOp('idle');
     setBulkProgress(null);
   }
@@ -335,13 +287,24 @@ export default function GeneratePanel({
         <button
           type="button"
           onClick={onGenerate}
-          disabled={!canGenerate || running || existenceChecking}
+          disabled={!canGenerate || running}
           className="w-max cursor-pointer rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-40"
         >
           {generating
             ? `Generating… ${counts.generated + counts.error} / ${results.length}`
             : `Generate ${selectedCount} ${selectedCount === 1 ? 'row' : 'rows'}`}
         </button>
+
+        {preview && (
+          <button
+            type="button"
+            onClick={onRefreshReviews}
+            disabled={running || !reviewAvailable}
+            className="cursor-pointer rounded-lg border border-gray-200 px-4 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            Refresh comparison
+          </button>
+        )}
 
         {results.length > 0 && (
           <>
@@ -460,13 +423,26 @@ export default function GeneratePanel({
 
       {preview && previewRows.length > 0 && (
         <p className="text-sm text-gray-500">
-          Showing output paths for {previewRows.length} document{previewRows.length === 1 ? '' : 's'} — click Generate to create them.
+          Review changes for {previewRows.length} document{previewRows.length === 1 ? '' : 's'} before generating.
           {existingCount > 0 && (
             <span className="ml-1 font-medium text-amber-600">
               · {existingCount} already exist{existingCount === 1 ? 's' : ''} and will be updated.
             </span>
           )}
         </p>
+      )}
+
+      {preview && reviewing && <p role="status" className="text-sm text-gray-500">Comparing current DA content...</p>}
+      {preview && !reviewAvailable && previewRows.length > 0 && (
+        <p className="text-sm text-gray-500">Complete the template and output settings to compare content.</p>
+      )}
+      {preview && comparisonFailed && (
+        <p role="alert" className="text-sm text-red-700">
+          Some documents could not be compared. Resolve the errors and refresh comparison before generating.
+        </p>
+      )}
+      {!preview && !running && (
+        <p className="text-sm text-gray-500">Reset results to prepare and review another generation.</p>
       )}
 
       {showTable && (
@@ -487,6 +463,7 @@ export default function GeneratePanel({
                 </th>
                 <th className="px-3 py-2 font-medium">#</th>
                 <th className="px-3 py-2 font-medium">Output path</th>
+                <th className="px-3 py-2 font-medium">Content review</th>
                 <th className="px-3 py-2 font-medium">Doc</th>
                 <th className="px-3 py-2 font-medium">Preview</th>
                 <th className="px-3 py-2 font-medium">Publish</th>
@@ -496,35 +473,58 @@ export default function GeneratePanel({
             </thead>
             <tbody className="divide-y divide-gray-100">
               {preview
-                ? previewRows.map((pr, i) => (
-                    <tr key={pr.id} className="opacity-60">
-                      <td className="px-3 py-1.5" />
-                      <td className="px-3 py-1.5 text-xs tabular-nums text-gray-500">{i + 1}</td>
-                      <td className="px-3 py-1.5 font-mono text-xs">
-                        <span className="inline-flex items-center gap-2">
-                          {existenceStatus[pr.path] === 'exists' ? (
-                            <a
-                              href={`https://da.live/edit#${pr.path}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-amber-600 hover:underline"
-                            >
-                              {pr.path}
-                              <ExternalLinkIcon />
-                            </a>
-                          ) : (
-                            <span className="text-gray-700">{pr.path}</span>
-                          )}
-                          <ExistenceBadge status={existenceStatus[pr.path]} />
-                        </span>
-                      </td>
-                      <td className="px-3 py-1.5 text-xs text-gray-300">—</td>
-                      <td className="px-3 py-1.5 text-xs text-gray-300">—</td>
-                      <td className="px-3 py-1.5 text-xs text-gray-300">—</td>
-                      <td className="px-3 py-1.5 text-xs text-gray-300">—</td>
-                      <td className="px-3 py-1.5 text-xs text-gray-300">—</td>
-                    </tr>
-                  ))
+                ? previewRows.map((pr, i) => {
+                    const review = reviews[pr.id];
+                    return (
+                      <Fragment key={pr.id}>
+                        <tr>
+                          <td className="px-3 py-1.5" />
+                          <td className="px-3 py-1.5 text-xs tabular-nums text-gray-500">{i + 1}</td>
+                          <td className="px-3 py-1.5 font-mono text-xs">
+                            <span className="inline-flex items-center gap-2">
+                              {existenceStatus[pr.path] === 'exists' ? (
+                                <a
+                                  href={`https://da.live/edit#${pr.path}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-amber-600 hover:underline"
+                                >
+                                  {pr.path}
+                                  <ExternalLinkIcon />
+                                </a>
+                              ) : (
+                                <span className="text-gray-700">{pr.path}</span>
+                              )}
+                              <ExistenceBadge status={existenceStatus[pr.path]} />
+                            </span>
+                          </td>
+                          <td className="px-3 py-1.5">
+                            <ContentReviewCell
+                              review={review}
+                              available={reviewAvailable}
+                              expanded={expandedReviews.has(pr.id)}
+                              onToggle={() => setExpandedReviews((previous) => {
+                                const next = new Set(previous);
+                                if (next.has(pr.id)) next.delete(pr.id);
+                                else next.add(pr.id);
+                                return next;
+                              })}
+                            />
+                          </td>
+                          <td className="px-3 py-1.5 text-xs text-gray-300">—</td>
+                          <td className="px-3 py-1.5 text-xs text-gray-300">—</td>
+                          <td className="px-3 py-1.5 text-xs text-gray-300">—</td>
+                          <td className="px-3 py-1.5 text-xs text-gray-300">—</td>
+                          <td className="px-3 py-1.5 text-xs text-gray-300">—</td>
+                        </tr>
+                        {review?.status === 'ready' && expandedReviews.has(pr.id) && (
+                          <tr className="bg-gray-50">
+                            <td colSpan={9}><ContentDiffPanel comparison={review.comparison} /></td>
+                          </tr>
+                        )}
+                      </Fragment>
+                    );
+                  })
                 : results.map((r, i) => (
                     <Fragment key={r.id}>
                       <tr className={selected.has(r.id) ? 'bg-blue-50/50' : undefined}>
@@ -553,9 +553,10 @@ export default function GeneratePanel({
                             ) : (
                               r.path
                             )}
-                            <ExistenceOutcomeBadge status={existenceStatus[r.path]} />
+                            <ExistenceOutcomeBadge status={r.existedBeforeGeneration ? 'exists' : 'not-found'} />
                           </span>
                         </td>
+                        <td className="px-3 py-1.5 text-xs text-gray-400">-</td>
                         <td className="px-3 py-1.5">
                           <GeneratePill result={r} onGenerate={() => {}} onDelete={() => actions.deleteRow(r)} />
                         </td>
@@ -574,7 +575,7 @@ export default function GeneratePanel({
                       </tr>
                       {expanded.has(r.id) && r.qa && (
                         <tr className="bg-gray-50">
-                          <td colSpan={8} className="px-3 py-2">
+                          <td colSpan={9} className="px-3 py-2">
                             <ul className="flex flex-col gap-1 text-xs">
                               {r.qa.checks.map((c) => (
                                 <li key={c.id} className={c.pass ? 'text-green-700' : 'text-amber-700'}>
@@ -623,5 +624,44 @@ export default function GeneratePanel({
         </ConfirmModal>
       )}
     </section>
+  );
+}
+
+function ContentReviewCell({
+  review, available, expanded, onToggle,
+}: {
+  review: ContentReview | undefined;
+  available: boolean;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  if (!review || review.status === 'checking') {
+    return <span className="text-xs text-gray-500">{available ? 'Comparing...' : 'Not ready'}</span>;
+  }
+  if (review.status === 'error') {
+    return (
+      <div className="flex max-w-sm flex-col gap-1 text-xs text-red-700">
+        <span className="font-medium">Comparison failed</span>
+        <span>{review.error}</span>
+      </div>
+    );
+  }
+  const { status } = review.comparison;
+  const color = status === 'changed' ? 'bg-amber-100 text-amber-800'
+    : status === 'new' ? 'bg-blue-100 text-blue-800' : 'bg-green-100 text-green-800';
+  return (
+    <div className="flex items-center gap-2 whitespace-nowrap">
+      <span className={`rounded px-2 py-0.5 text-xs font-medium ${color}`}>
+        {{ new: 'New', changed: 'Changed', unchanged: 'Unchanged' }[status]}
+      </span>
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={onToggle}
+        className="cursor-pointer text-xs font-medium text-blue-600 hover:underline"
+      >
+        {expanded ? 'Hide diff' : 'View diff'}
+      </button>
+    </div>
   );
 }

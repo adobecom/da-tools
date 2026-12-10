@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { CsvRow, OutputState, RowResult, TemplateState } from './types';
-import { cat, validateTemplate, docExists, listDirDocPaths, postDoc, createDocVersion, getToken } from './api/daApi';
+import { cat, validateTemplate, getToken } from './api/daApi';
 import { runBatch, GENERATE_CONCURRENCY } from './lib/concurrency';
-import { buildBakedDoc, resolveOutputPath, runBakeQa } from './lib/buildDoc';
+import { buildBakedDoc, resolveOutputPath } from './lib/buildDoc';
+import { writeReviewedDocument, type ReadyContentReview } from './lib/contentReview';
+import { useContentReview } from './hooks/useContentReview';
 import { useBeforeUnload } from './hooks/useBeforeUnload';
 import TemplatePanel from './components/TemplatePanel';
 import DataUpload from './components/DataUpload';
@@ -24,6 +26,7 @@ export default function App() {
   const [outputDirValid, setOutputDirValid] = useState(false);
   const [results, setResults] = useState<RowResult[]>([]);
   const [generating, setGenerating] = useState(false);
+  const [proposalRevision, setProposalRevision] = useState(0);
 
   // Warn before leaving the page once data has been uploaded, so an author doesn't lose
   // uploaded rows or generated results by closing/reloading (mirrors pdp-document-generator).
@@ -49,7 +52,7 @@ export default function App() {
       try {
         const html = await cat(path);
         if (cancelled) return;
-        setTemplate((t) => ({ ...t, html, validation: validateTemplate(html), loading: false }));
+        setTemplate((t) => ({ ...t, html, loadedPath: path, validation: validateTemplate(html), loading: false }));
       } catch (err) {
         if (cancelled) return;
         setTemplate((t) => ({
@@ -63,7 +66,19 @@ export default function App() {
   }, [template.path]);
 
   const outputValid = !!output.outputDir && !!output.slugColumn && outputDirValid;
-  const canGenerate = !!template.html && selectedRows.length > 0 && outputValid && !generating;
+  const proposedDocuments = useMemo(() => {
+    const html = template.html;
+    if (!html || template.loadedPath !== template.path.trim()
+      || template.loading || template.error || !outputValid) return [];
+    const generatedBatch = new Date().toISOString();
+    return selectedRows.map((row) => ({
+      id: row._id,
+      path: resolveOutputPath(row, output),
+      html: buildBakedDoc(html, row, { generatedBatch }),
+    }));
+  }, [template.path, template.loadedPath, template.html, template.loading, template.error, selectedRows, output.outputDir, output.slugColumn, outputValid, proposalRevision]);
+  const contentReview = useContentReview(proposedDocuments, results.length === 0 && !generating);
+  const canGenerate = contentReview.ready && results.length === 0 && !generating;
 
   // Rows that will be generated + their resolved output paths — previewed in the Generate panel
   // before the author clicks Generate.
@@ -73,50 +88,24 @@ export default function App() {
   );
 
   async function handleGenerate() {
-    const token = getToken();
-    const tmplHtml = template.html;
-    if (!token || !tmplHtml) return;
-
-    const work: { id: string; row: CsvRow; path: string }[] = [];
-    for (const row of selectedRows) {
-      const path = resolveOutputPath(row, output);
-      if (!path) continue;
-      work.push({ id: row._id, row, path });
-    }
-
-    // One shared batch id for every doc in this Generate run — the Document Manager's Batch filter
-    // groups on this (pdp convention).
-    const generatedBatch = new Date().toISOString();
-
-    setResults(work.map((w): RowResult => ({ id: w.id, path: w.path, stage: 'pending' })));
+    if (!canGenerate) return;
+    const work = proposedDocuments.map(({ id }) => contentReview.reviews[id])
+      .filter((review): review is ReadyContentReview => review?.status === 'ready');
+    setResults(work.map(({ document, currentHtml }): RowResult => ({
+      id: document.id, path: document.path, stage: 'pending', existedBeforeGeneration: currentHtml !== null,
+    })));
     setGenerating(true);
     const patch = (id: string, changes: Partial<RowResult>) =>
       setResults((prev) => prev.map((r) => (r.id === id ? { ...r, ...changes } : r)));
 
-    // Resolve which output paths already exist with a single directory listing per distinct output
-    // folder (instead of one HEAD per doc), then decide the pre-generation version backup from that.
-    const existingByDir = new Map<string, Set<string>>();
-    const dirsToList = [...new Set(work.map((w) => w.path.slice(0, w.path.lastIndexOf('/'))))];
-    await runBatch(dirsToList, async (dir) => {
-      try { existingByDir.set(dir, await listDirDocPaths(dir)); } catch { /* fall back to per-doc docExists below */ }
-    });
-    const alreadyExists = (p: string): Promise<boolean> => {
-      const set = existingByDir.get(p.slice(0, p.lastIndexOf('/')));
-      return set ? Promise.resolve(set.has(p)) : docExists(p).catch(() => false);
-    };
-
-    await runBatch(work, async (w) => {
-      patch(w.id, { stage: 'generating' });
+    await runBatch(work, async (review) => {
+      const { id } = review.document;
+      patch(id, { stage: 'generating' });
       try {
-        const html = buildBakedDoc(tmplHtml, w.row, { generatedBatch });
-        const qa = runBakeQa(html);
-        if (await alreadyExists(w.path)) {
-          try { await createDocVersion(w.path, 'Pre-generation backup'); } catch { /* proceed */ }
-        }
-        const res = await postDoc(w.path, html);
-        patch(w.id, { stage: 'generated', editUrl: res.source?.editUrl, qa });
+        const { response, qa } = await writeReviewedDocument(review);
+        patch(id, { stage: 'generated', editUrl: response.source?.editUrl, qa });
       } catch (err) {
-        patch(w.id, { stage: 'error', error: err instanceof Error ? err.message : String(err) });
+        patch(id, { stage: 'error', error: err instanceof Error ? err.message : String(err) });
       }
     }, GENERATE_CONCURRENCY);
 
@@ -178,8 +167,14 @@ export default function App() {
             generating={generating}
             selectedCount={selectedRows.length}
             previewRows={previewRows}
+            reviews={contentReview.reviews}
+            reviewAvailable={proposedDocuments.length > 0}
+            onRefreshReviews={contentReview.refresh}
             onGenerate={handleGenerate}
-            onReset={() => setResults([])}
+            onReset={() => {
+              setResults([]);
+              setProposalRevision((previous) => previous + 1);
+            }}
             results={results}
             setResults={setResults}
           />

@@ -83,14 +83,18 @@ export async function docExists(daPath: string): Promise<boolean> {
   throw new Error(`${resp.status}: ${daPath}`);
 }
 
-export async function cat(filePath: string): Promise<string> {
+async function fetchSource(filePath: string, signal?: AbortSignal): Promise<Response> {
   const t = getToken();
   if (!t) throw new Error('DA token not set; set VITE_DA_TOKEN or run from DA.live');
   const path = filePath.endsWith('.html') ? filePath : `${filePath}.html`;
-  const resp = await fetchWithRetry(`${DA_API}/source${path}`, {
+  return fetchWithRetry(`${DA_API}/source${path}`, {
     cache: 'no-store',
     headers: { Authorization: `Bearer ${t}` },
+    signal,
   });
+}
+
+async function readSourceResponse(resp: Response): Promise<string> {
   if (!resp.ok) {
     // DA's source API returns 404 with an empty body — fall back to the status text so the
     // thrown message is never just "404: ".
@@ -98,6 +102,20 @@ export async function cat(filePath: string): Promise<string> {
     throw new Error(`${resp.status}: ${body || resp.statusText || 'Request failed'}`);
   }
   return resp.text();
+}
+
+export async function cat(filePath: string): Promise<string> {
+  return readSourceResponse(await fetchSource(filePath));
+}
+
+/** Only a confirmed 404 means a new document; denied or failed reads must block comparison. */
+export async function readDoc(filePath: string, signal?: AbortSignal): Promise<string | null> {
+  const resp = await fetchSource(filePath, signal);
+  if (resp.status === 404) {
+    await resp.body?.cancel();
+    return null;
+  }
+  return readSourceResponse(resp);
 }
 
 export interface DaListItem {
