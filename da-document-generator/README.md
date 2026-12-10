@@ -6,7 +6,7 @@ Opens in DA at: **https://da.live/app/adobecom/da-tools/da-document-generator/di
 
 ## What it does
 
-1. **Data** — upload a CSV/XLSX/JSON file (JSON may be an array of objects or a DA sheet `{ "data": [...] }`). Each column becomes a `{{column}}` token; pick which rows to generate.
+1. **Data** — upload a CSV/XLSX/JSON file or choose **Use JSON URL** to fetch published JSON (an array of objects or a DA sheet `{ "data": [...] }`). URL loading requires unauthenticated, cross-origin access; DA credentials are never sent to the data URL. Each column becomes a `{{column}}` token; pick which rows to generate.
 2. **Template & target** — point at a DA template document (path or URL). The tool fetches it, lists its `{{tokens}}`, and flags any token with no matching data column. Choose the output directory and the data column that names each document.
 3. **Generate** — writes one document per selected row (versioning any existing doc first), then preview / publish per row or in bulk.
 

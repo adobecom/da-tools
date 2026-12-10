@@ -27,7 +27,43 @@ export function parseJson(text: string): CsvRow[] {
   if (!Array.isArray(rows)) {
     throw new Error('JSON must be an array of objects or a DA sheet ({ "data": [...] }).');
   }
-  return withIds(rows as Record<string, unknown>[]);
+  const objects: Record<string, unknown>[] = [];
+  for (const row of rows) {
+    if (row === null || typeof row !== 'object' || Array.isArray(row)) {
+      throw new Error('Each JSON row must be an object.');
+    }
+    objects.push(row);
+  }
+  return withIds(objects);
+}
+
+export async function loadDataUrl(value: string): Promise<CsvRow[]> {
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    throw new Error('Enter a full HTTP or HTTPS JSON URL.');
+  }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+    throw new Error('Use an HTTP or HTTPS JSON URL without embedded credentials.');
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(url.href, { cache: 'no-store', credentials: 'omit' });
+  } catch {
+    throw new Error('Could not fetch the JSON URL. Check your connection and that the URL allows cross-origin requests.');
+  }
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403) {
+      throw new Error(`${response.status}: Access denied. Use a publicly accessible JSON URL; DA credentials are not sent.`);
+    }
+    throw new Error(`${response.status}: Could not load JSON from this URL.`);
+  }
+
+  const rows = parseJson(await response.text());
+  if (rows.length === 0) throw new Error('No rows found at this URL.');
+  return rows;
 }
 
 function parseXlsx(buf: ArrayBuffer): CsvRow[] {

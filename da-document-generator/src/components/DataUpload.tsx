@@ -1,6 +1,6 @@
-import { useState, type ChangeEvent } from 'react';
+import { useState, type ChangeEvent, type FormEvent } from 'react';
 import type { CsvRow } from '../types';
-import { parseDataFile } from '../lib/parseData';
+import { loadDataUrl, parseDataFile } from '../lib/parseData';
 
 interface Props {
   rows: CsvRow[];
@@ -22,6 +22,8 @@ export default function DataUpload({
 }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [parsing, setParsing] = useState(false);
+  const [source, setSource] = useState<'file' | 'url'>('file');
+  const [url, setUrl] = useState('');
 
   async function handleFile(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -32,6 +34,22 @@ export default function DataUpload({
       const parsed = await parseDataFile(file);
       if (parsed.length === 0) throw new Error('No rows found in the file.');
       onLoaded(parsed, file.name);
+      onSelectionChange(new Set(parsed.map((r) => r._id)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setParsing(false);
+    }
+  }
+
+  async function handleUrl(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (parsing) return;
+    setParsing(true);
+    setError(null);
+    try {
+      const parsed = await loadDataUrl(url);
+      onLoaded(parsed, url.trim());
       onSelectionChange(new Set(parsed.map((r) => r._id)));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -60,18 +78,64 @@ export default function DataUpload({
 
   return (
     <section className="flex flex-col gap-3">
-      <label className="inline-flex w-max cursor-pointer items-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:border-gray-400">
-        {parsing ? 'Parsing…' : rows.length ? 'Replace data file' : 'Choose data file (CSV / XLSX / JSON)'}
-        <input
-          type="file"
-          accept=".csv,.tsv,.xlsx,.xls,.json"
-          className="hidden"
-          onChange={handleFile}
-          disabled={parsing}
-        />
-      </label>
+      <div className="flex gap-2" role="group" aria-label="Data source">
+        {(['file', 'url'] as const).map((option) => (
+          <button
+            key={option}
+            type="button"
+            aria-pressed={source === option}
+            disabled={parsing}
+            onClick={() => { setSource(option); setError(null); }}
+            className={`rounded-lg border px-3 py-1.5 text-sm disabled:opacity-50 ${
+              source === option ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-gray-300 text-gray-700'
+            }`}
+          >
+            {option === 'file' ? 'Upload file' : 'Use JSON URL'}
+          </button>
+        ))}
+      </div>
 
-      {error && <p className="text-sm text-red-600">{error}</p>}
+      {source === 'file' ? (
+        <label className="inline-flex w-max cursor-pointer items-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:border-gray-400">
+          {parsing ? 'Parsing…' : rows.length ? 'Replace data file' : 'Choose data file (CSV / XLSX / JSON)'}
+          <input
+            type="file"
+            accept=".csv,.tsv,.xlsx,.xls,.json"
+            className="hidden"
+            onChange={handleFile}
+            disabled={parsing}
+          />
+        </label>
+      ) : (
+        <form onSubmit={handleUrl} className="flex flex-col gap-2">
+          <label htmlFor="data-json-url" className="text-sm text-gray-700">JSON URL</label>
+          <div className="flex gap-2">
+            <input
+              id="data-json-url"
+              type="url"
+              required
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              disabled={parsing}
+              placeholder="https://main--da-express-milo--adobecom.aem.page/drafts/templates/default/metadata.json"
+              className="min-w-0 flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm disabled:opacity-50"
+            />
+            <button
+              type="submit"
+              disabled={parsing || !url.trim()}
+              className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+            >
+              {parsing ? 'Loading...' : 'Load JSON'}
+            </button>
+          </div>
+          <p className="text-xs text-gray-500">
+            Load an array of objects or a DA sheet ({'{ "data": [...] }'}). The URL must allow
+            cross-origin access without authentication. DA credentials are not sent.
+          </p>
+        </form>
+      )}
+
+      {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
 
       {rows.length > 0 && (
         <>
